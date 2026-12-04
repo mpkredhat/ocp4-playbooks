@@ -24,13 +24,6 @@
       timeout: 15
   when: enable_local_registry
 
-- name: Extract OCP4 tools from release image ( local-registry )
-  when: enable_local_registry
-  shell: |
-    oc adm release extract --tools {{ release_image_override }} --registry-config='{{ ansible_env.HOME }}/.openshift/pull-secret-updated'
-  args:
-    chdir: "{{ tools_dir }}"
-
 - name: Create pull-secret file
   when: not enable_local_registry
   copy:
@@ -38,9 +31,11 @@
     dest: "{{ tools_dir }}/pull-secret"
 
 - name: Extract OCP4 tools from release image
-  when: not enable_local_registry
-  shell: |
-    oc adm release extract --tools {{ release_image_override }} --registry-config='pull-secret'
+  vars:
+    extract_registry_config: "{{ (ansible_env.HOME ~ '/.openshift/pull-secret-updated') if enable_local_registry else 'pull-secret' }}"
+    extract_release_image: "{{ new_release_image_override | default(release_image_override) }}"
+  shell:
+    oc adm release extract --tools {{ extract_release_image }} --registry-config='{{ extract_registry_config }}'
   args:
     chdir: "{{ tools_dir }}"
 
@@ -62,6 +57,11 @@
     path: "/usr/local/bin/openshift-install"
   register: binary_check
   
+- name: Check if openshift-install-fips binary exists
+  ansible.builtin.stat:
+    path: "/usr/local/bin/openshift-install-fips"
+  register: fips_binary_check
+
 - name: Remove openshift-install binary when FIPS is enabled
   ansible.builtin.file:
     path: "/usr/local/bin/openshift-install"
@@ -77,7 +77,7 @@
     state: link
   when: 
     - fips_compliant  # FIPS is enabled
-    - binary_check.stat.exists
+    - fips_binary_check.stat.exists
 
 - name: Remove tools directory
   file:
@@ -86,4 +86,3 @@
     mode: '0755'
   with_items:
   - absent
-

@@ -10,10 +10,6 @@
   import_tasks: squid.yaml
   when: setup_squid_proxy
 
-- name: Extract OCP4 tools
-  import_tasks: extract.yaml
-  when: release_image_override != ""
-
 - name: Setup time synchronisation with Chrony
   become: true
   import_tasks: chrony.yaml
@@ -51,6 +47,36 @@
       remote_src: yes
       force: yes
 
+  - name: Check if oc-mirror is already installed
+    command: which oc-mirror
+    register: oc_mirror_check
+    failed_when: false
+    changed_when: false
+
+  - name: Initialize new_release_image_override default
+    set_fact:
+      new_release_image_override: "{{ release_image_override }}"
+
+  - name: Build new_release_image_override(local-registry and oc-mirror and tag/digest based release image)
+    vars:
+      image_separator: "{{ '@' if '@' in release_image_override else ':' }}"
+      image_parts: "{{ release_image_override.split('@', 1) if '@' in release_image_override else release_image_override.rsplit(':', 1) }}"
+      base_image: >-
+        {{ image_parts[0] if image_parts[0].endswith('/openshift/release-images')
+          else image_parts[0] ~ '/openshift/release-images' }}
+    set_fact:
+      new_release_image_override: "{{ base_image }}{{ image_separator }}{{ image_parts[1] }}"
+    when:
+      - qe_only_release_override | default(false) | bool
+      - enable_local_registry | default(false) | bool
+      - oc_mirror_check.rc == 0
+      - release_image_override | length > 0
+      - "'@' in release_image_override or ':' in release_image_override.split('/')[-1]"
+
+  - name: Extract OCP4 tools
+    import_tasks: extract.yaml
+    when: release_image_override != ""
+
   - name: Set disable image policy env prefix
     set_fact:
       disable_image_policy_env: "{{ 'OPENSHIFT_INSTALL_EXPERIMENTAL_DISABLE_IMAGE_POLICY=true ' if qe_only_disable_image_policy else '' }}"
@@ -73,11 +99,11 @@
       src: ../templates/cluster-network-03-config.yml.j2
       dest: "{{ workdir }}/manifests/cluster-network-03-config.yml"
     when: cni_network_mtu is defined
- 
+
   - name: Configure RHCOS kernel options via MachineConfig before installation
     when: rhcos_pre_kernel_options | length > 0
     import_tasks: preinstall-kernel.yaml
-  
+
   - name: Remove the machine yaml files
     file:
       path: "{{ item }}"
@@ -112,7 +138,7 @@
         KDUMP_IMG="{{ kdump.kdump_img }}"
       kdump_conf: |
         path {{ kdump.log_path }}
-        core_collector makedumpfile -l --message-level 7 -d 31    
+        core_collector makedumpfile -l --message-level 7 -d 31
       crash_kernel_memory:  "{{ kdump.crash_kernel_memory }}"
       role_n: "{{ item }}"
     template:
@@ -123,8 +149,12 @@
       - master
     when: kdump.enabled
 
+  - name: Set release image override env prefix
+    set_fact:
+      release_image_override_env: "{{ ('OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE=' ~ new_release_image_override ~ ' ') if ((qe_only_release_override | default(false) | bool) and (new_release_image_override | length > 0)) else '' }}"
+
   - name: Create ignition files
-    shell: "{{ disable_image_policy_env }}OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE={{ release_image_override }} openshift-install create ignition-configs --log-level {{ log_level }}"
+    shell: "{{ disable_image_policy_env }}{{ release_image_override_env }}openshift-install create ignition-configs --log-level {{ log_level }}"
     args:
       chdir: "{{ workdir }}"
 
